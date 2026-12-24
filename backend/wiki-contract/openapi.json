@@ -1,0 +1,2099 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Shared Knowledge Wiki API",
+    "version": "1.0.0",
+    "description": "Complete future surface for shared-wiki-api/1. S3 implements local authoritative reads, lexical search and relations, Context Packs and ReuseManifests, administrative index rebuild and verified backup, credentials, health, and this contract endpoint. S4+ Proposal, Approval, Write Grant, Commit, and event operations remain NOT_IMPLEMENTED declarations; restore is pre-bind local startup only and has no HTTP route."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:{port}",
+      "variables": {
+        "port": {
+          "default": "0"
+        }
+      }
+    }
+  ],
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ],
+  "paths": {
+    "/api/wiki/v1/source-mirror-attachments": {
+      "put": {
+        "operationId":"stageSourceMirrorAttachment",
+        "summary":"Content-addressed source capability upload; no Page is published",
+        "description":"Requires wiki.source.sync and the fixed sync app. Exact bytes are at most 32 MiB and must match sourceHash. A repeat with identical identity and bytes returns the same descriptor. Namespace-owned staging metadata is rechecked during the atomic sync command; only a real Markdown download reference publishes it. Unknown upload may repeat the same bytes; do not change the source command.",
+        "parameters":[
+          {"name":"vaultKey","in":"query","required":true,"schema":{"type":"string"}},
+          {"name":"relativePath","in":"query","required":true,"schema":{"type":"string"}},
+          {"name":"itemId","in":"query","required":true,"schema":{"type":"string"}},
+          {"name":"sourceHash","in":"query","required":true,"schema":{"type":"string","pattern":"^sha256:[a-f0-9]{64}$"}},
+          {"name":"mediaType","in":"query","required":true,"schema":{"type":"string"}}
+        ],
+        "requestBody":{"required":true,"content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}},
+        "responses":{"200":{"description":"Exact immutable attachment descriptor"},"401":{"description":"Authentication required"},"403":{"description":"Source capability denied"},"422":{"description":"Size, bytes, hash or identity differs"},"503":{"description":"No page publication; repeat identical bytes when available"}}
+      }
+    },
+    "/api/wiki/v1/source-mirrors:sync": {
+      "post": {
+        "operationId": "syncSourceMirror",
+        "summary": "Separately authorized source-native publication; never an inferred human approval",
+        "description": "Requires wiki.source.sync and app.codex.wiki.sources.sync. ADOPT proves an unchanged existing import using its exact Head and body. UPSERT and REMOVE require the previously bound mirror Head. Claim, CAS, immutable history, bindings, projections, outbox, audit and original response commit atomically. A 200 ETAG_CONFLICT_NO_OVERWRITE is a rejected business outcome, not a successful refresh. REMOVE writes a recoverable history-preserving notice. New source content stays local-only for indexing.",
+        "parameters": [{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"}}],
+        "requestBody": {"required":true,"content":{"application/json":{"schema":{
+          "type":"object","additionalProperties":false,
+          "required":["operation","sourceId","vaultKey","relativePath","itemId","expectedHeadEtag","sourceHash","title","body","extractionStatus"],
+          "properties":{
+            "operation":{"type":"string","enum":["ADOPT","UPSERT","REMOVE"]},
+            "sourceId":{"type":"string","pattern":"^[a-f0-9]{32}$","description":"First 32 hex of SHA256(vaultKey + newline + relativePath)."},
+            "vaultKey":{"type":"string","pattern":"^[a-zA-Z0-9_-]{1,64}$"},
+            "relativePath":{"type":"string","maxLength":1024,"description":"Normalized safe slash-separated path; no dot segment, hidden segment, colon, backslash or control character."},
+            "itemId":{"type":"string","description":"src-<sourceId>, or an explicitly adopted import-<32 hex> item."},
+            "expectedHeadEtag":{"type":["string","null"]},
+            "sourceHash":{"type":"string","pattern":"^sha256:[a-f0-9]{64}$"},
+            "title":{"type":"string","minLength":1,"maxLength":512},
+            "body":{"type":"string","description":"At most 800000 UTF-8 bytes; must be empty for REMOVE."},
+            "extractionStatus":{"type":"string","enum":["MARKDOWN","TEXT","PDF_TEXT","NO_TEXT_OCR_REQUIRED","UNSUPPORTED","FAILED","TRUNCATED","REMOVED"]},
+            "attachment":{"type":"object","additionalProperties":false,"required":["id","itemId","fileName","mediaType","contentHash","byteLength"],"properties":{"id":{"type":"string"},"itemId":{"type":"string"},"fileName":{"type":"string"},"mediaType":{"type":"string"},"contentHash":{"type":"string"},"byteLength":{"type":"integer","minimum":0,"maximum":33554432}}}
+          }
+        }}}},
+        "responses":{
+          "200":{"description":"Original semantic receipt; inspect status and newVersions. A conflict never publishes content."},
+          "401":{"description":"Authentication required"},"403":{"description":"Scope, app or current policy denied"},
+          "409":{"description":"Original idempotency key reused for changed content"},"422":{"description":"Invalid identity, adoption proof, path or bounds"},"503":{"description":"Store unavailable; recover original command if outcome is unknown"}
+        }
+      }
+    },
+    "/api/wiki/v1/overview": {
+      "get": {
+        "operationId":"getKnowledgeOverview",
+        "summary":"Bounded complete live Page catalog under wiki.read",
+        "description":"Returns entries, total, offset, nextOffset, hasMore, readCommitSeq and consistency=LIVE_PAGE_USE_EXACT_REFS. Each entry contains itemId, title, a 240-character excerpt, exact revisionRef/headEtag and nullable source fields; mirrorState distinguishes UNBOUND, SYNCED and WIKI_HEAD_CHANGED. Retain the read watermark across pages; restart once on drift. This is not an atomic multi-page snapshot or an AI-generated summary.",
+        "parameters":[
+          {"name":"offset","in":"query","schema":{"type":"integer","minimum":0,"maximum":100000,"default":0}},
+          {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":50}},
+          {"name":"vaultId","in":"query","schema":{"type":"string"}},
+          {"name":"pathPrefix","in":"query","schema":{"type":"string","maxLength":1024}}
+        ],
+        "responses":{"200":{"description":"Live catalog page with exact refs and source freshness/extraction status"},"401":{"description":"Authentication required"},"403":{"description":"Read scope denied"},"422":{"description":"Invalid pagination bounds"},"503":{"description":"Store unavailable"}}
+      }
+    },
+    "/api/wiki/v1/source-editor-access": {
+      "get": {
+        "operationId":"verifySourceEditorCapability",
+        "summary":"Check current wiki.source.edit for the separate source editor identity",
+        "description":"Does not read or edit a file. The local opt-in editor checks this capability before an explicitly confirmed exclusive byte-CAS operation. Filesystem authorization is separately bound to its private allowlist profile.",
+        "responses":{"200":{"description":"authorized=true, capability and current policyEpoch"},"401":{"description":"Authentication required"},"403":{"description":"Source editor scope or app denied"}}
+      }
+    },
+    "/api/wiki/v1/auth/token": {
+      "post": {
+        "operationId": "exchangeAccessToken",
+        "summary": "AccessTokenResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "security": [
+          {
+            "BootstrapCredential": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/AccessTokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/AccessTokenResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/meta": {
+      "get": {
+        "operationId": "getMeta",
+        "summary": "MetaResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.meta"
+        ],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/MetaResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/capabilities": {
+      "get": {
+        "operationId": "getCapabilities",
+        "summary": "CapabilitiesResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.meta"
+        ],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/CapabilitiesResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/snapshots": {
+      "post": {
+        "operationId": "createSnapshots",
+        "summary": "CreateSnapshotResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/CreateSnapshotRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Contract response",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "X-Wiki-Snapshot-Id": {
+                "$ref": "#/components/headers/X-Wiki-Snapshot-Id"
+              },
+              "X-Wiki-Commit-Seq": {
+                "$ref": "#/components/headers/X-Wiki-Commit-Seq"
+              },
+              "X-Wiki-Policy-Revision": {
+                "$ref": "#/components/headers/X-Wiki-Policy-Revision"
+              },
+              "X-Wiki-Index-Revision": {
+                "$ref": "#/components/headers/X-Wiki-Index-Revision"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/CreateSnapshotResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/snapshots/{id}": {
+      "get": {
+        "operationId": "getSnapshotsById",
+        "summary": "GetSnapshotResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "X-Wiki-Snapshot-Id": {
+                "$ref": "#/components/headers/X-Wiki-Snapshot-Id"
+              },
+              "X-Wiki-Commit-Seq": {
+                "$ref": "#/components/headers/X-Wiki-Commit-Seq"
+              },
+              "X-Wiki-Policy-Revision": {
+                "$ref": "#/components/headers/X-Wiki-Policy-Revision"
+              },
+              "X-Wiki-Index-Revision": {
+                "$ref": "#/components/headers/X-Wiki-Index-Revision"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/GetSnapshotResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/search": {
+      "post": {
+        "operationId": "createSearch",
+        "summary": "SearchResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.search"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/SearchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/SearchResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/items/{id}": {
+      "get": {
+        "operationId": "getItemsById",
+        "summary": "GetItemResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/SnapshotIdQuery"
+          },
+          {
+            "$ref": "#/components/parameters/BranchQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "X-Wiki-Snapshot-Id": {
+                "$ref": "#/components/headers/X-Wiki-Snapshot-Id"
+              },
+              "X-Wiki-Commit-Seq": {
+                "$ref": "#/components/headers/X-Wiki-Commit-Seq"
+              },
+              "X-Wiki-Policy-Revision": {
+                "$ref": "#/components/headers/X-Wiki-Policy-Revision"
+              },
+              "X-Wiki-Index-Revision": {
+                "$ref": "#/components/headers/X-Wiki-Index-Revision"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/GetItemResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/pages/{id}/revisions/{rev}": {
+      "get": {
+        "operationId": "getPagesByIdRevisionsRevision",
+        "summary": "ReadRevisionResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/Revision"
+          },
+          {
+            "$ref": "#/components/parameters/OptionalSnapshotIdQuery"
+          },
+          {
+            "$ref": "#/components/parameters/IncludeContentQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "X-Wiki-Commit-Seq": {
+                "$ref": "#/components/headers/X-Wiki-Commit-Seq"
+              },
+              "X-Wiki-Policy-Revision": {
+                "$ref": "#/components/headers/X-Wiki-Policy-Revision"
+              },
+              "X-Wiki-Index-Revision": {
+                "$ref": "#/components/headers/X-Wiki-Index-Revision"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/ReadRevisionResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/claims/{id}/revisions/{rev}": {
+      "get": {
+        "operationId": "getClaimsByIdRevisionsRevision",
+        "summary": "ReadRevisionResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/Revision"
+          },
+          {
+            "$ref": "#/components/parameters/OptionalSnapshotIdQuery"
+          },
+          {
+            "$ref": "#/components/parameters/IncludeContentQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "X-Wiki-Commit-Seq": {
+                "$ref": "#/components/headers/X-Wiki-Commit-Seq"
+              },
+              "X-Wiki-Policy-Revision": {
+                "$ref": "#/components/headers/X-Wiki-Policy-Revision"
+              },
+              "X-Wiki-Index-Revision": {
+                "$ref": "#/components/headers/X-Wiki-Index-Revision"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/ReadRevisionResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/representations/{id}/revisions/{rev}": {
+      "get": {
+        "operationId": "getRepresentationsByIdRevisionsRevision",
+        "summary": "ReadRevisionResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/Revision"
+          },
+          {
+            "$ref": "#/components/parameters/OptionalSnapshotIdQuery"
+          },
+          {
+            "$ref": "#/components/parameters/IncludeContentQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "X-Wiki-Commit-Seq": {
+                "$ref": "#/components/headers/X-Wiki-Commit-Seq"
+              },
+              "X-Wiki-Policy-Revision": {
+                "$ref": "#/components/headers/X-Wiki-Policy-Revision"
+              },
+              "X-Wiki-Index-Revision": {
+                "$ref": "#/components/headers/X-Wiki-Index-Revision"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/ReadRevisionResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/relations:traverse": {
+      "post": {
+        "operationId": "createRelationsTraverse",
+        "summary": "TraverseResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/TraverseRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/TraverseResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/backlinks:query": {
+      "post": {
+        "operationId": "createBacklinksQuery",
+        "summary": "BacklinksResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/BacklinksRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/BacklinksResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/context-packs:build": {
+      "post": {
+        "operationId": "createContextPacksBuild",
+        "summary": "BuildContextPackResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/BuildContextPackRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/BuildContextPackResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/source-artifacts": {
+      "post": {
+        "operationId": "createSourceArtifacts",
+        "summary": "CreateSourceArtifactResponse",
+        "x-sharedWikiImplementationStatus": "NOT_IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.source.ingest"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/CreateSourceArtifactRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/CreateSourceArtifactResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/proposals": {
+      "post": {
+        "operationId": "createProposals",
+        "summary": "CreateProposalResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.propose"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/CreateProposalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/CreateProposalResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/proposals/{id}": {
+      "get": {
+        "operationId": "getProposalsById",
+        "summary": "GetProposalResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.propose.read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/GetProposalResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/proposals/{id}/diff": {
+      "get": {
+        "operationId": "getProposalsByIdDiff",
+        "summary": "GetProposalDiffResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.propose.read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/GetProposalDiffResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/proposals/{id}:validate": {
+      "post": {
+        "operationId": "createProposalsByIdValidate",
+        "summary": "ValidateProposalResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.propose"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/ValidateProposalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/ValidateProposalResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/proposals/{id}:submit": {
+      "post": {
+        "operationId": "createProposalsByIdSubmit",
+        "summary": "SubmitProposalResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.propose"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/SubmitProposalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/SubmitProposalResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/proposals/{id}:approve": {
+      "post": {
+        "operationId": "createProposalsByIdApprove",
+        "summary": "ApproveProposalResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.review"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/ApproveProposalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/ApproveProposalResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/proposals/{id}:reject": {
+      "post": {
+        "operationId": "createProposalsByIdReject",
+        "summary": "RejectProposalResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.review"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/RejectProposalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/RejectProposalResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/proposals/{id}/write-grant": {
+      "get": {
+        "operationId": "getProposalsByIdWriteGrant",
+        "summary": "GetWriteGrantResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.commit.approved"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/GetWriteGrantResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/proposals/{id}/write-grant:revoke": {
+      "post": {
+        "operationId": "createProposalsByIdWriteGrantRevoke",
+        "summary": "RevokeWriteGrantResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.review"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/RevokeWriteGrantRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/RevokeWriteGrantResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/proposals/{id}:commit": {
+      "post": {
+        "operationId": "createProposalsByIdCommit",
+        "summary": "CommitProposalResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.commit.approved"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/CommitProposalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/CommitProposalResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/proposals/{id}:rebase": {
+      "post": {
+        "operationId": "createProposalsByIdRebase",
+        "summary": "RebaseProposalResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.propose"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/RebaseProposalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/RebaseProposalResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/reuse-manifests": {
+      "post": {
+        "operationId": "createReuseManifests",
+        "summary": "CreateReuseManifestResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/CreateReuseManifestRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/CreateReuseManifestResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/reuse-manifests/{id}/entries": {
+      "put": {
+        "operationId": "replaceReuseManifestsByIdEntries",
+        "summary": "ReplaceReuseManifestEntriesResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/ReplaceReuseManifestEntriesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/ReplaceReuseManifestEntriesResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/reuse-manifests/{id}:finalize": {
+      "post": {
+        "operationId": "createReuseManifestsByIdFinalize",
+        "summary": "FinalizeReuseManifestResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/FinalizeReuseManifestRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/FinalizeReuseManifestResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/reuse-manifests/{id}": {
+      "get": {
+        "operationId": "getReuseManifestsById",
+        "summary": "GetReuseManifestResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/GetReuseManifestResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/registration-requests": {
+      "post": {
+        "operationId": "createRegistrationRequests",
+        "summary": "CreateRegistrationResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/CreateRegistrationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/CreateRegistrationResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/admin/registration-requests": {
+      "get": {
+        "operationId": "getAdminRegistrationRequests",
+        "summary": "ListRegistrationRequestsResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.admin"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RegistrationStatusQuery"
+          },
+          {
+            "$ref": "#/components/parameters/RegistrationPageSizeQuery"
+          },
+          {
+            "$ref": "#/components/parameters/CursorQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/ListRegistrationRequestsResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/admin/credentials:rotate": {
+      "post": {
+        "operationId": "createAdminCredentialsRotate",
+        "summary": "RotateCredentialResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.admin"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/RotateCredentialRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/RotateCredentialResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/admin/credentials:revoke": {
+      "post": {
+        "operationId": "createAdminCredentialsRevoke",
+        "summary": "RevokeCredentialResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.admin"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/RevokeCredentialRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/RevokeCredentialResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/live": {
+      "get": {
+        "operationId": "getLive",
+        "summary": "LiveResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/LiveResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/ready": {
+      "get": {
+        "operationId": "getReady",
+        "summary": "ReadyResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.meta"
+        ],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/ReadyResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/admin/health": {
+      "get": {
+        "operationId": "getAdminHealth",
+        "summary": "AdminHealthResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.admin"
+        ],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/AdminHealthResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/admin/backups": {
+      "post": {
+        "operationId": "createAdminBackups",
+        "summary": "CreateBackupResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.admin"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/CreateBackupRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/CreateBackupResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/admin/index:rebuild": {
+      "post": {
+        "operationId": "createAdminIndexRebuild",
+        "summary": "RebuildIndexResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.admin"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/RebuildIndexRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/RebuildIndexResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/openapi.json": {
+      "get": {
+        "operationId": "getOpenapiContract",
+        "summary": "OpenApiResponse",
+        "x-sharedWikiImplementationStatus": "IMPLEMENTED",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/OpenApiResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/wiki/v1/events": {
+      "get": {
+        "operationId": "getEvents",
+        "summary": "EventsResponse",
+        "x-sharedWikiImplementationStatus": "NOT_IMPLEMENTED",
+        "x-sharedWikiRequiredScopes": [
+          "wiki.read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AfterCommitSeqQuery"
+          },
+          {
+            "$ref": "#/components/parameters/EventLimitQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Contract response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/api-types.schema.json#/$defs/EventsResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      },
+      "BootstrapCredential": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Wiki-Bootstrap-Credential",
+        "description": "Bootstrap credential is accepted only by POST /api/wiki/v1/auth/token."
+      }
+    },
+    "parameters": {
+      "Id": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{2,127}$"
+        }
+      },
+      "Revision": {
+        "name": "rev",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "RequestId": {
+        "name": "X-Request-Id",
+        "in": "header",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "SnapshotIdQuery": {
+        "name": "snapshotId",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{2,127}$"
+        }
+      },
+      "OptionalSnapshotIdQuery": {
+        "name": "snapshotId",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{2,127}$"
+        }
+      },
+      "BranchQuery": {
+        "name": "branch",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "default": "main"
+        }
+      },
+      "IncludeContentQuery": {
+        "name": "includeContent",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "RegistrationStatusQuery": {
+        "name": "status",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "enum": [
+            "PENDING",
+            "APPROVED",
+            "REJECTED",
+            "CANCELLED"
+          ]
+        }
+      },
+      "RegistrationPageSizeQuery": {
+        "name": "pageSize",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "CursorQuery": {
+        "name": "cursor",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "AfterCommitSeqQuery": {
+        "name": "afterCommitSeq",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "EventLimitQuery": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      }
+    },
+    "headers": {
+      "ETag": {
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "X-Wiki-Snapshot-Id": {
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "X-Wiki-Commit-Seq": {
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "X-Wiki-Policy-Revision": {
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "X-Wiki-Index-Revision": {
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "X-Request-Id": {
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "responses": {
+      "Problem": {
+        "description": "Problem response",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "https://shared-wiki.local/schemas/shared-wiki-api/1/common.schema.json#/$defs/Problem"
+            }
+          }
+        }
+      }
+    }
+  }
+}

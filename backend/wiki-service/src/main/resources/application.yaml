@@ -1,0 +1,18 @@
+server:
+  address: 127.0.0.1
+  port: 0
+spring:
+  application:
+    name: shared-knowledge-wiki
+shared-wiki:
+  data-directory: ${LOCALAPPDATA}/SharedKnowledgeWiki/data
+  runtime-directory: ${LOCALAPPDATA}/SharedKnowledgeWiki/runtime
+  database-file: shared-wiki.db
+  credential-target-prefix: SharedKnowledgeWiki/
+  allow-test-credential-prefix: false
+  # STRONG snapshots wait at most this long for the durable FTS watermark.
+  strong-search-wait-ms: 3000
+  # Fail closed by default. The isolated launcher enables only the verified candidate.
+  workbench:
+    enabled: false
+    write-enabled: false
