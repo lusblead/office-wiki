@@ -65,6 +65,8 @@ public final class BearerAuthenticationFilter extends OncePerRequestFilter {
         if ("/ready".equals(path) || "/api/wiki/v1/meta".equals(path) || "/api/wiki/v1/capabilities".equals(path)) {
             return "wiki.meta";
         }
+        if ("POST".equals(request.getMethod()) && ("/api/wiki/v1/admin/cli-session".equals(path)
+                || "/api/wiki/v1/admin/stop".equals(path))) return "wiki.admin";
         if ("/api/wiki/v1/admin/registration-requests".equals(path)
                 || "/api/wiki/v1/admin/credentials:rotate".equals(path)
                 || "/api/wiki/v1/admin/credentials:revoke".equals(path)

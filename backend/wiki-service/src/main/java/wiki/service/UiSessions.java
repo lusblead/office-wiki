@@ -8,7 +8,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 
-/** Process-local human sessions. The local owner approves a single browser request in the desktop window. */
+/** Browser approval and local administrator authentication are independent session issuers. */
 public final class UiSessions implements AutoCloseable {
     public static final String COOKIE = "OFFICE_WIKI_HUMAN";
     public static final String ATTRIBUTE = "wiki.ui.humanSession";
@@ -29,13 +29,17 @@ public final class UiSessions implements AutoCloseable {
     public Session approveBrowser(String request) {
         if (!enabled || request == null || !request.matches("pair-[0-9]{6}")
                 || !OfficeWiki.approve(request.substring(5))) return null;
-        return beginSession();
+        return beginSession(SESSION_LIFETIME);
     }
 
-    private synchronized Session beginSession() {
+    Session beginCliSession() {
+        return enabled ? beginSession(Duration.ofMinutes(5)) : null;
+    }
+
+    private synchronized Session beginSession(Duration lifetime) {
         prune();
         if (sessions.size() >= 8) return null;
-        Session session = new Session(random(), random(), clock.instant().plus(SESSION_LIFETIME));
+        Session session = new Session(random(), random(), clock.instant().plus(lifetime));
         sessions.put(session.id(), session);
         return session;
     }

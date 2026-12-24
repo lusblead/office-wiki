@@ -43,11 +43,15 @@ public final class OfficeWiki {
     }
 
     static ServletWebServerApplicationContext start() throws IOException {
+        return start(false, "");
+    }
+
+    private static ServletWebServerApplicationContext start(boolean headless, String restoreId) throws IOException {
         Path dir = root();
         Files.createDirectories(dir);
         WindowsAcl.restrictToCurrentUserAndSystem(dir);
         var app = new SpringApplication(SharedWikiServiceApplication.class);
-        app.setHeadless(false);
+        app.setHeadless(headless);
         return (ServletWebServerApplicationContext) app.run(
             "--spring.config.location=classpath:/application.yaml", "--spring.main.banner-mode=off",
             "--server.address=127.0.0.1", "--server.port=0",
@@ -55,7 +59,8 @@ public final class OfficeWiki {
             "--shared-wiki.credential-target-prefix=SharedKnowledgeWiki.Personal/office-local/",
             "--shared-wiki.runtime-directory=" + dir.resolve("runtime"),
             "--shared-wiki.data-directory=" + dir.resolve("data"),
-            "--shared-wiki.database-file=shared-wiki.db", "--shared-wiki.restore-backup-directory=",
+            "--shared-wiki.database-file=shared-wiki.db", "--shared-wiki.restore-backup-id=" + restoreId,
+            "--shared-wiki.cli-headless=" + headless,
             "--shared-wiki.workbench.enabled=true", "--shared-wiki.workbench.write-enabled=true");
     }
 
@@ -213,6 +218,18 @@ public final class OfficeWiki {
 
     public static void main(String[] args) throws Exception {
         System.setProperty("java.net.preferIPv4Stack", "true");
+        if (args.length > 0 && "--headless".equals(args[0])) {
+            if (args.length != 1 && !(args.length == 3 && "--restore".equals(args[1])
+                    && args[2].matches("human-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"))) {
+                System.exit(2);
+            }
+            try {
+                start(true, args.length == 3 ? args[2] : "");
+            } catch (Exception failure) {
+                System.exit(1);
+            }
+            return;
+        }
         // Optional local startup check. Never approves a browser or enrolls an identity.
         if (args.length == 1 && "--check".equals(args[0])) {
             try (var context = start()) {
@@ -226,6 +243,7 @@ public final class OfficeWiki {
             }
             return;
         }
+        if (args.length != 0) System.exit(2);
         UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
         UIManager.put("Label.font", new Font("Microsoft YaHei UI", Font.PLAIN, 14));
         SwingUtilities.invokeAndWait(() -> {

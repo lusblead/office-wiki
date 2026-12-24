@@ -1,8 +1,14 @@
 # 构建与诊断
 
-仓库中已包含 Windows x64 应用镜像。使用者只需启动 OfficeWiki.exe。服务端源码在 backend，网页源码在 web，Codex 入口在 agent/office_agent.py，配置管理在 agent/connect_codex.py。
+仓库中已包含 Windows x64 应用镜像。默认入口为 wiki.cmd，调用 agent/wiki_cli.py，自动启动内置 Java 的无界面进程。桌面阅读器为可选项。服务端源码在 backend，网页源码在 web，Codex 入口在 agent/office_agent.py，配置管理在 agent/connect_codex.py。
 
-## 本机启动自检
+## Agent 验证
+
+在仓库根目录执行 `.\wiki.cmd init --codex`、`.\wiki.cmd doctor` 和 `.\wiki.cmd codex verify`。不需要浏览器或桌面交互。CLI 使用本机 Windows 身份建立只在内存中的短期会话，命令完成后注销。只读 MCP 仅按需唤醒已经初始化的库。配置变化不影响 CLI 直接使用。
+
+如需检查自动唤醒，运行 `.\wiki.cmd stop` 后执行 `.\wiki.cmd list`。如果提示 OTHER_INSTALLATION，请从原程序目录停掉旧实例。程序目录内的运行时、app 和 agent 必须配套更新。
+
+## 桌面版启动自检
 
 请先退出 Office Wiki。在仓库目录执行以下 PowerShell 命令。
 
@@ -31,7 +37,7 @@ Pop-Location
 
 ```powershell
 jlink --add-modules java.base,java.desktop,java.instrument,java.logging,java.management,java.naming,java.prefs,java.security.jgss,java.sql,java.xml,jdk.charsets,jdk.crypto.ec,jdk.management,jdk.unsupported,jdk.zipfs,java.net.http,java.rmi,java.scripting,java.sql.rowset,java.management.rmi,jdk.localedata --include-locales en,zh --strip-debug --no-header-files --no-man-pages --compress=2 --output jre
-jpackage --type app-image --name OfficeWiki --app-version 1.0.0 --vendor "Office Wiki" --input app --main-jar office.jar --main-class wiki.service.OfficeWiki --dest out --runtime-image jre --java-options '-Djava.net.preferIPv4Stack=true' --java-options '-Dfile.encoding=UTF-8' --java-options '-Xmx384m' --java-options '-XX:TieredStopAtLevel=1'
+jpackage --type app-image --name OfficeWiki --app-version 1.1.0 --vendor "Office Wiki" --input app --main-jar office.jar --main-class wiki.service.OfficeWiki --dest out --runtime-image jre --java-options '-Djava.net.preferIPv4Stack=true' --java-options '-Dfile.encoding=UTF-8' --java-options '-Xmx384m' --java-options '-XX:TieredStopAtLevel=1'
 Copy-Item -LiteralPath agent -Destination out\OfficeWiki\agent -Recurse
 ```
 
@@ -39,6 +45,6 @@ Copy-Item -LiteralPath agent -Destination out\OfficeWiki\agent -Recurse
 
 - 如果打开两次，使用任务栏已有的 Office Wiki 窗口。第二个实例不会接管数据。
 - 如果六位数字没有出现，点“打开工作台”重新发起连接。浏览器已有有效会话时会直接进入。
-- 如果 Codex 没有显示 office_wiki，检查程序是否正在运行、Codex 是否已重启，以及是否使用相同的 Windows 账户和 CODEX_HOME。安装了 Codex CLI 时可运行 `codex mcp list`。显示配置不代表检索验证完成。
+- 如果 Codex 没有显示 office_wiki，检查程序路径、当前会话是否已加载配置，以及是否使用相同的 Windows 账户和 CODEX_HOME。安装了 Codex CLI 时可运行 `codex mcp list`。显示配置不代表检索验证完成。
 - 如果提示 CODEX_CONFIG_CONFLICT，已有同名条目或受管理内容已被手动修改。先检查个人配置，避免覆盖用户的其他服务。
 

@@ -3,6 +3,7 @@ package wiki.storage.sqlite;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -47,15 +48,28 @@ public final class PreBindRestoreManager {
             if (Files.exists(journal)) {
                 throw new IOException("an unfinished restore journal already exists");
             }
+            Path current = dataRoot.resolve(databaseFile);
+            requireNoSidecars(current);
+            requireNoSidecars(backupRoot.resolve("wiki.db"));
             BackupManager.BackupDescriptor descriptor = BackupManager.readManifest(backupRoot);
+            if (!descriptor.backupId().equals(backupRoot.getFileName().toString())) {
+                throw new IOException("backup id does not match its directory");
+            }
             BackupManager.validateStaging(backupRoot, descriptor);
             Path parent = requireParent(dataRoot);
             staging = parent.resolve(".restore-staging-" + UUID.randomUUID()).toAbsolutePath().normalize();
             Path quarantine = quarantineRoot.resolve(descriptor.backupId() + "-" + UUID.randomUUID());
             copyTree(backupRoot, staging);
             BackupManager.validateStaging(staging, descriptor);
+            // Even an empty candidate has a directory whose atomic move marks activation.
+            Files.createDirectories(staging.resolve("artifacts"));
             if (!references(staging.resolve("wiki.db")).equals(descriptor.artifacts())) {
                 throw new IOException("restore database artifact closure differs from manifest");
+            }
+            // Local Windows credentials survive a DB rollback. Never orphan a later
+            // enrollment, reactivate an older one, or restore different access rights.
+            if (!activeBindings(current).equals(activeBindings(staging.resolve("wiki.db")))) {
+                throw new IOException("backup credentials do not match the current registrations");
             }
             if (!"wiki.db".equals(databaseFile)) {
                 Files.move(staging.resolve("wiki.db"), staging.resolve(databaseFile),
@@ -68,12 +82,52 @@ public final class PreBindRestoreManager {
         }
     }
 
+    private static void requireNoSidecars(Path database) throws IOException {
+        for (String suffix : List.of("-wal", "-shm", "-journal")) {
+            if (!Files.notExists(database.resolveSibling(database.getFileName() + suffix), LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("restore requires a cleanly closed SQLite database");
+            }
+        }
+    }
+
+    private static List<List<String>> activeBindings(Path database) throws java.sql.SQLException {
+        // Both inputs are offline and have no pending WAL. Immutable mode avoids
+        // creating new sidecars while reading the original database.
+        String query = """
+                SELECT c.agent_app_id,c.credential_id,c.credential_epoch,c.secret_hash,
+                       p.namespace_id,s.scope,u.purpose,v.owner_subject
+                FROM credentials c
+                JOIN agent_registrations a ON a.agent_app_id=c.agent_app_id
+                    AND a.status='ACTIVE' AND a.credential_epoch=c.credential_epoch
+                JOIN policies p ON p.agent_app_id=c.agent_app_id AND p.status='ACTIVE'
+                JOIN policy_scopes s ON s.policy_id=p.policy_id
+                JOIN policy_purposes u ON u.policy_id=p.policy_id
+                JOIN namespaces n ON n.namespace_id=p.namespace_id
+                JOIN vaults v ON v.vault_id=n.vault_id
+                WHERE c.status='ACTIVE'
+                ORDER BY c.credential_id,p.namespace_id,s.scope,u.purpose
+                """;
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + database.toUri() + "?mode=ro&immutable=1");
+             var statement = connection.createStatement(); var rows = statement.executeQuery(query)) {
+            var result = new ArrayList<List<String>>();
+            while (rows.next()) {
+                result.add(List.of(rows.getString(1), rows.getString(2), rows.getString(3), rows.getString(4),
+                        rows.getString(5), rows.getString(6), rows.getString(7), rows.getString(8)));
+            }
+            return result;
+        }
+    }
+
     /** Idempotently completes an interrupted switch, then proves restored derived state before bind. */
     public void recoverAndRebuild(Rebuilder rebuilder) {
         Objects.requireNonNull(rebuilder, "rebuilder");
         if (!Files.isRegularFile(journal)) return;
         Journal state = read();
         try {
+            if (state.stage().equals("ROLLING_BACK")) {
+                rollbackToQuarantine(state);
+                return;
+            }
             switchToCandidate(state);
             write(state.withStage("ACTIVATED"));
             state = state.withStage("ACTIVATED");
@@ -82,7 +136,12 @@ public final class PreBindRestoreManager {
             deleteJournal();
         } catch (Exception failure) {
             try {
-                if (hasRollbackRoot(state)) rollbackToQuarantine(state);
+                // If the very first rename failed the old database is still active.
+                // Cancel PREPARED as well, so a later startup cannot retry a rejected restore.
+                if (state.stage().equals("PREPARED") || (!state.stage().equals("ROLLING_BACK") && hasRollbackRoot(state))) {
+                    write(state.withStage("ROLLING_BACK"));
+                    rollbackToQuarantine(state);
+                }
             } catch (Exception rollbackFailure) { failure.addSuppressed(rollbackFailure); }
             throw new StoreNotReadyException("pre-bind restore did not reach verified derived state", failure);
         }
@@ -104,14 +163,16 @@ public final class PreBindRestoreManager {
             }
             return;
         }
-        // A PREPARED journal may describe a crash between either old-root move.  Complete that
-        // move before activation; an existing quarantine root makes every replay idempotent.
-        if (Files.exists(activeDatabase) && !Files.exists(oldDatabase)) ArtifactStore.moveAtomically(activeDatabase, oldDatabase);
-        if (Files.exists(activeArtifacts) && !Files.exists(oldArtifacts)) ArtifactStore.moveAtomically(activeArtifacts, oldArtifacts);
-        forceDirectory(dataRoot);
-        forceDirectory(state.quarantine());
-        write(state.withStage("OLD_QUARANTINED"));
-        crashAt("OLD_QUARANTINED");
+        // After OLD_QUARANTINED, an active directory is already the candidate, even
+        // when there was never an old artifacts directory to put into quarantine.
+        if (state.stage().equals("PREPARED")) {
+            if (Files.exists(activeDatabase) && !Files.exists(oldDatabase)) ArtifactStore.moveAtomically(activeDatabase, oldDatabase);
+            if (Files.exists(activeArtifacts) && !Files.exists(oldArtifacts)) ArtifactStore.moveAtomically(activeArtifacts, oldArtifacts);
+            forceDirectory(dataRoot);
+            forceDirectory(state.quarantine());
+            write(state.withStage("OLD_QUARANTINED"));
+            crashAt("OLD_QUARANTINED");
+        }
         if (!Files.exists(activeDatabase)) ArtifactStore.moveAtomically(stagedDatabase, activeDatabase);
         if (Files.exists(stagedArtifacts) && !Files.exists(activeArtifacts)) ArtifactStore.moveAtomically(stagedArtifacts, activeArtifacts);
         forceDirectory(dataRoot);
@@ -122,16 +183,21 @@ public final class PreBindRestoreManager {
 
     private void rollbackToQuarantine(Journal state) throws IOException {
         requireManagedPaths(state);
-        Path activeDatabase = dataRoot.resolve(databaseFile);
-        Path activeArtifacts = dataRoot.resolve("artifacts");
-        Path oldDatabase = state.quarantine().resolve(databaseFile);
-        Path oldArtifacts = state.quarantine().resolve("artifacts");
-        if (Files.exists(activeDatabase)) ArtifactStore.moveAtomically(activeDatabase, dataRoot.resolve(".failed-restore-db-" + UUID.randomUUID()));
-        if (Files.exists(activeArtifacts)) ArtifactStore.moveAtomically(activeArtifacts, dataRoot.resolve(".failed-restore-artifacts-" + UUID.randomUUID()));
-        if (Files.exists(oldDatabase)) ArtifactStore.moveAtomically(oldDatabase, activeDatabase);
-        if (Files.exists(oldArtifacts)) ArtifactStore.moveAtomically(oldArtifacts, activeArtifacts);
+        for (String name : List.of(databaseFile, "artifacts")) {
+            Path active = dataRoot.resolve(name);
+            Path staged = state.staging().resolve(name);
+            Path old = state.quarantine().resolve(name);
+            // An entry still in staging has never replaced its original, or has
+            // already been moved back during an earlier rollback attempt.
+            if (Files.notExists(staged) && Files.exists(active)) ArtifactStore.moveAtomically(active, staged);
+            if (Files.exists(old)) {
+                if (!Files.notExists(active)) throw new IOException("restore rollback destination is occupied");
+                ArtifactStore.moveAtomically(old, active);
+            }
+        }
         forceDirectory(dataRoot);
         forceDirectory(state.quarantine());
+        forceDirectory(state.staging());
         deleteJournal();
     }
 
@@ -210,7 +276,7 @@ public final class PreBindRestoreManager {
     }
     @FunctionalInterface public interface Rebuilder { void rebuild(Path activeDatabase) throws Exception; }
     private record Journal(String stage, Path staging, Path quarantine, String backupId) {
-        private static final java.util.Set<String> STAGES = java.util.Set.of("PREPARED", "OLD_QUARANTINED", "ACTIVATED", "REBUILT");
+        private static final java.util.Set<String> STAGES = java.util.Set.of("PREPARED", "OLD_QUARANTINED", "ACTIVATED", "REBUILT", "ROLLING_BACK");
         Journal {
             if (!STAGES.contains(stage) || staging == null || quarantine == null || backupId == null || backupId.isBlank()) {
                 throw new IllegalArgumentException("invalid restore journal");

@@ -1,6 +1,9 @@
 package wiki.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -18,6 +21,7 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.web.context.WebServerInitializedEvent;
 import org.springframework.context.ApplicationListener;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Import;
@@ -31,6 +35,7 @@ import wiki.storage.sqlite.SqliteWikiStore;
 import wiki.storage.sqlite.RegistrationRepository;
 import wiki.storage.sqlite.PreBindRestoreManager;
 import wiki.windows.CurrentWindowsUser;
+import wiki.windows.WindowsAcl;
 
 /**
  * The only executable Shared Wiki application. Resource ownership intentionally
@@ -44,8 +49,8 @@ public class SharedWikiServiceApplication {
     private static final Duration ARTIFACT_ORPHAN_GRACE = Duration.ofHours(24);
     private static final String ADMIN_REQUEST_ID = "reg_shared_wiki_admin";
     private static final String ADMIN_POLICY_ID = "pol_shared_wiki_admin";
-    private static final String ADMIN_APP_ID = "app.shared.wiki.admin";
-    private static final String ADMIN_CREDENTIAL_ID = "cred_shared_wiki_admin";
+    static final String ADMIN_APP_ID = "app.shared.wiki.admin";
+    static final String ADMIN_CREDENTIAL_ID = "cred_shared_wiki_admin";
     private static final List<String> ADMIN_SCOPES = List.of("wiki.meta", "wiki.admin", "wiki.read");
     private static final List<String> ADMIN_PURPOSES = List.of("administration");
     @Bean
@@ -83,14 +88,18 @@ public class SharedWikiServiceApplication {
             runtime.acquireSingleInstance();
             runtime.validateDataDirectory();
             PreBindRestoreManager restore = new PreBindRestoreManager(dataDirectory, dataDirectory.resolve("restore-quarantine"), databaseFile);
-            String requestedRestore = environment.getProperty("shared-wiki.restore-backup-directory");
+            CredentialManagerSecretStore bootstrapSecrets = new CredentialManagerSecretStore(credentialPrefix);
+            String requestedRestore = environment.getProperty("shared-wiki.restore-backup-id");
             if (requestedRestore != null && !requestedRestore.isBlank()) {
-                Path backup = Path.of(requestedRestore);
-                if (!backup.isAbsolute()) throw new IllegalStateException("shared-wiki.restore-backup-directory must be absolute");
-                restore.request(backup.normalize());
+                restore.request(checkedBackup(dataDirectory, requestedRestore));
             }
             restore.recoverAndRebuild(activeDatabase -> {
                 try (SqliteWikiStore restored = SqliteWikiStore.open(activeDatabase)) {
+                    // Reject foreign backups before the journal commits the switch. Never mint
+                    // replacement credentials in a restored database.
+                    if (!verifyAdministrator(restored, mapper, bootstrapSecrets)) {
+                        throw new IllegalStateException("fixed administrator secret is missing");
+                    }
                     var index = restored.search().rebuildFts();
                     if (!index.available() || index.indexedThroughCommitSeq() != restored.health().currentCommit()) {
                         throw new IllegalStateException("restored derived index is not current");
@@ -106,7 +115,6 @@ public class SharedWikiServiceApplication {
                 S2ServiceAdapter.DEFAULT_NAMESPACE,
                 S2ServiceAdapter.DEFAULT_NAMESPACE,
                 "PERSONAL");
-            CredentialManagerSecretStore bootstrapSecrets = new CredentialManagerSecretStore(credentialPrefix);
             ensureFixedAdministrator(store, mapper, bootstrapSecrets);
             Duration strongSearchWait = strongSearchWait(environment);
             IndexProgressAwaiter indexProgress = IndexProgressAwaiter.configured(strongSearchWait);
@@ -139,6 +147,13 @@ public class SharedWikiServiceApplication {
         return new UiSessions(clock,
                 environment.getProperty("shared-wiki.workbench.enabled", Boolean.class, false),
                 environment.getProperty("shared-wiki.workbench.write-enabled", Boolean.class, false));
+    }
+
+    @Bean
+    OfficeCliController officeCliController(UiSessions sessions, ServiceIdentity identity, Environment environment,
+                                             ConfigurableApplicationContext context, ObjectMapper mapper) {
+        return new OfficeCliController(sessions, identity,
+                environment.getProperty("shared-wiki.cli-headless", Boolean.class, false), context, mapper);
     }
 
     @Bean
@@ -178,6 +193,25 @@ public class SharedWikiServiceApplication {
             String baseUrl = "http://127.0.0.1:" + event.getWebServer().getPort();
             resources.publishDiscovery(baseUrl, identity);
         };
+    }
+
+    private static Path checkedBackup(Path data, String id) {
+        if (!id.matches("human-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")) {
+            throw new IllegalArgumentException("invalid office backup identifier");
+        }
+        Path backups = data.resolve("backups");
+        Path candidate = backups.resolve(id);
+        Path quarantine = data.resolve("restore-quarantine");
+        try {
+            WindowsAcl.rejectReparsePoint(backups);
+            if (Files.exists(quarantine, LinkOption.NOFOLLOW_LINKS)) WindowsAcl.rejectReparsePoint(quarantine);
+            try (var files = Files.walk(candidate)) {
+                for (var it = files.iterator(); it.hasNext(); ) WindowsAcl.rejectReparsePoint(it.next());
+            }
+        } catch (IOException failure) {
+            throw new IllegalStateException("office backup path unavailable or unsafe", failure);
+        }
+        return candidate;
     }
 
     private static void validateLoopbackBinding(Environment environment) {
@@ -238,7 +272,7 @@ public class SharedWikiServiceApplication {
      * replacement administrator. The first creation compensates its freshly-written secret if the
      * atomic database aggregate cannot be committed.
      */
-    private static void ensureFixedAdministrator(SqliteWikiStore store, ObjectMapper mapper,
+    private static boolean verifyAdministrator(SqliteWikiStore store, ObjectMapper mapper,
                                                   CredentialManagerSecretStore secrets) {
         Optional<byte[]> existing = secrets.read(ADMIN_APP_ID, ADMIN_CREDENTIAL_ID);
         if (existing.isPresent()) {
@@ -250,11 +284,17 @@ public class SharedWikiServiceApplication {
                         || !expected.secretHash().equals(inspection.secretHash())) {
                     throw new IllegalStateException("fixed administrator bootstrap state is not verified");
                 }
-                return;
+                return true;
             } finally {
                 clear(value);
             }
         }
+        return false;
+    }
+
+    private static void ensureFixedAdministrator(SqliteWikiStore store, ObjectMapper mapper,
+                                                  CredentialManagerSecretStore secrets) {
+        if (verifyAdministrator(store, mapper, secrets)) return;
 
         // A deliberately unrelated, valid hash can only produce ABSENT; any existing or partial
         // aggregate rejects before a new Credential Manager secret is written.
