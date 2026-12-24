@@ -44,6 +44,7 @@ public final class WorkbenchController {
     private final Path dataDirectory;
     private final Path backupsDirectory;
     private final Clock clock;
+    private final wiki.service.semantic.OfficeSearch office;
 
     private final Map<String, Preview> previews = new HashMap<>();
     private final Map<String, Upload> uploads = new HashMap<>();
@@ -51,7 +52,8 @@ public final class WorkbenchController {
 
     public WorkbenchController(HumanPageRepository pages, PageAttachmentRepository attachments, HumanPageRepository.Scope scope,
                                UiSessions sessions, BackupManager backups, Path dataDirectory,
-                               Path backupsDirectory, Clock clock) {
+                               Path backupsDirectory, Clock clock, wiki.service.semantic.OfficeSearch office) {
+        this.office = office;
         this.pages = pages; this.attachments = attachments; this.scope = scope; this.sessions = sessions; this.backups = backups;
         this.dataDirectory = dataDirectory; this.backupsDirectory = backupsDirectory; this.clock = clock;
     }
@@ -174,6 +176,19 @@ public final class WorkbenchController {
         return Map.of("items", found.subList(0, Math.min(found.size(), limit)), "hasMore", found.size() > limit);
     }
 
+    @GetMapping("/index/status")
+    public Map<String,Object> indexStatus(HttpServletRequest request) {
+        if (!human(request).cli()) throw problem(403,"仅限本机 CLI 查询索引状态");
+        return office.status();
+    }
+
+    @PostMapping("/index/{operation}")
+    public Map<String,Object> manageIndex(@PathVariable("operation") String operation, HttpServletRequest request)
+            throws java.io.IOException {
+        if (!human(request).cli() || !sessions.writeEnabled()) throw problem(403,"仅限本机 CLI 管理语义索引");
+        return office.manage(operation);
+    }
+
     @GetMapping("/search")
     public Map<String, Object> search(@RequestParam("q") String q, @RequestParam(name = "offset", defaultValue = "0") int offset,
                                       @RequestParam(name = "limit", defaultValue = "40") int limit,
@@ -188,9 +203,26 @@ public final class WorkbenchController {
         validatePage(offset, limit);
         if (q.isBlank()) return Map.of("items", List.of(), "hasMore", false);
         if (q.length()>128) throw problem(422,"搜索词最多128个字符");
-        if ((mode != null && !"lexical".equalsIgnoreCase(mode)) || keywords != null || vaultId != null
-                || pathPrefix != null || profile != null || foldDuplicates != null || snapshotId != null || cursor != null)
-            throw problem(422, "办公库仅支持本机关键词搜索");
+        if (keywords != null || vaultId != null || pathPrefix != null || profile != null
+                || foldDuplicates != null || snapshotId != null) throw problem(422, "不支持的检索选项");
+        if ("hybrid".equalsIgnoreCase(mode)) {
+            var result = office.owner(q, offset, limit, cursor);
+            var entries = result.entries().stream().map(entry -> {
+                var row = entry.row();
+                return Map.ofEntries(Map.entry("itemId",row.itemId()), Map.entry("key",row.canonicalKey()),
+                        Map.entry("title",row.title()), Map.entry("revision",row.revision()),
+                        Map.entry("headEtag",row.etag()), Map.entry("contentHash",row.hash()),
+                        Map.entry("updatedAt",row.updatedAt()), Map.entry("snippet",entry.snippet()),
+                        Map.entry("passage",entry.passage()), Map.entry("score",entry.hit().score()),
+                        Map.entry("matchReasons",entry.hit().reasons()));
+            }).toList();
+            Map<String,Object> out = new LinkedHashMap<>();
+            out.put("items",entries); out.put("hasMore",result.cursor()!=null); out.put("cursor",result.cursor());
+            out.put("retrieval",result.retrieval()); out.put("degraded",result.degraded());
+            return out;
+        }
+        if ((mode != null && !"lexical".equalsIgnoreCase(mode)) || cursor != null)
+            throw problem(422, "检索模式必须是 lexical 或 hybrid；游标仅用于混合检索");
         List<PageView> found = pages.search(scope, q, offset, limit);
         Pattern literalQuery = Pattern.compile(Pattern.quote(q), Pattern.CASE_INSENSITIVE);
         return Map.of("items", found.stream().map(page -> new SearchHit(page.itemId(), page.key(), page.title(), page.body(),
@@ -314,7 +346,9 @@ public final class WorkbenchController {
                 || !preview.command().commandId().equals(input.commandId()) || !preview.command().targetHash().equals(input.targetHash())) {
             throw problem(409, "确认内容与显示的变更不一致或已过期，请重新查看变更");
         }
-        return receiptResponse(pages.save(scope, preview.command()));
+        SaveReceipt saved = pages.save(scope, preview.command());
+        if ("SAVED".equals(saved.status())) office.wake();
+        return receiptResponse(saved);
     }
 
     @GetMapping("/receipts/{commandId}")
@@ -364,7 +398,7 @@ public final class WorkbenchController {
     @ExceptionHandler(wiki.http.application.ApiException.class)
     public ResponseEntity<Map<String,Object>> searchProblem(wiki.http.application.ApiException failure) {
         return ResponseEntity.status(failure.status()).body(Map.of("status",failure.status().value(),"code",failure.code(),
-                "message",failure.status().value()==422?"搜索条件、范围或游标无效，请检查后重新搜索。":"搜索暂未完成，请核对会话及快照后重试。"));
+                "message","CURSOR_INVALID".equals(failure.code())?"游标已失效，请重新搜索。":failure.status().value()==422?"搜索条件、范围或游标无效，请检查后重新搜索。":"搜索暂未完成，请核对会话及快照后重试。"));
     }
 
     @ExceptionHandler(RuntimeException.class)

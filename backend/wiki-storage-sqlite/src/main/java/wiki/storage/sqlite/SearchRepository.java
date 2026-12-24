@@ -326,11 +326,11 @@ public final class SearchRepository {
     }
     private void validateSnapshot(Snapshot snapshot, Snapshot.Consistency requested) {
         if (!snapshot.expiresAt().isAfter(Instant.now(clock))) throw new IllegalStateException("SNAPSHOT_EXPIRED");
-        if (!PROFILE.equals(snapshot.rankingProfile())) throw new IllegalArgumentException("unsupported ranking profile");
+        if (!PROFILE.equals(snapshot.rankingProfile()) && !"office-hybrid/1".equals(snapshot.rankingProfile())) throw new IllegalArgumentException("unsupported ranking profile");
         if (snapshot.consistency() != requested) throw new IllegalArgumentException("snapshot consistency mismatch");
     }
     private static String hitSelect() { return "SELECT h.revision_kind,h.revision_id,h.revision,h.content_hash,i.item_id,i.canonical_key,i.kind,i.locale,i.namespace_id"; }
-    private static String visibleRevision(String item, String head, String revision, String namespaces) {
+    static String visibleRevision(String item, String head, String revision, String namespaces) {
         return item+".namespace_id IN ("+namespaces+") AND "+head+".valid_from_commit_seq<=? AND ("+head+".valid_to_commit_seq IS NULL OR "+head+".valid_to_commit_seq>?) AND "+revision+".valid_from_commit_seq<=? AND ("+revision+".valid_to_commit_seq IS NULL OR "+revision+".valid_to_commit_seq>?) AND "+visibleCurrent(revision);
     }
     private static String visibleCurrent(String revision) { return "NOT EXISTS(SELECT 1 FROM revision_revocations rv WHERE rv.revision_kind="+revision+".kind AND rv.revision_id="+revision+".revision_id AND rv.revision="+revision+".revision) AND NOT EXISTS(SELECT 1 FROM revision_sources rs JOIN source_revocations sr ON sr.source_id=rs.source_id AND sr.revision=rs.source_revision WHERE rs.revision_kind="+revision+".kind AND rs.revision_id="+revision+".revision_id AND rs.revision="+revision+".revision)"; }

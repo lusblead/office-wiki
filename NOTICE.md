@@ -12,6 +12,8 @@ Office Wiki 从 Visualized Exp 的 Shared Knowledge Wiki 模块演化而来。�
 | Spring Boot、Tomcat、Jackson、SQLite JDBC、Flyway、JNA、CommonMark 等 | app/lib 使用带版本号的上游 JAR，保留原包及包内许可。JNA 选用 Apache-2.0，CommonMark 的 BSD-2-Clause 许可同时保留在 backend/wiki-service/src/main/resources/third-party。 |
 | CodeMirror、markdown-it、DOMPurify、diff 等 | web/package-lock.json 固定版本。构建的完整上游声明在 app/office.jar 内的 static/ui/third-party/，DOMPurify 选用 Apache-2.0。 |
 
+可选的 CPU 推理依赖、模型来源及许可单列于 [本地语义组件说明](SEMANTIC-NOTICE.md)。它们不包含在仓库中。
+
 ## 参考文档
 
 - [Oracle jlink](https://docs.oracle.com/en/java/javase/17/docs/specs/man/jlink.html) 和 [jpackage](https://docs.oracle.com/en/java/javase/17/docs/specs/man/jpackage.html) 用于随应用提供精简 Java 运行环境。

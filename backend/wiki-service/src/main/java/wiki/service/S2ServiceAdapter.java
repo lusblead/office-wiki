@@ -62,6 +62,8 @@ import wiki.storage.sqlite.SqliteWikiStore;
 import wiki.storage.sqlite.StoreNotReadyException;
 import wiki.storage.sqlite.SearchRepository;
 import wiki.storage.sqlite.SearchIndexDegradedException;
+import wiki.service.semantic.OfficeSearch;
+import wiki.storage.sqlite.HybridCatalog;
 
 /** Production S2 application adapter. It exposes no JDBC or filesystem handle to HTTP. */
 public final class S2ServiceAdapter implements SharedWikiS4Port, wiki.http.application.port.SourceMirrorPort {
@@ -87,6 +89,9 @@ public final class S2ServiceAdapter implements SharedWikiS4Port, wiki.http.appli
     private final String subjectSidHash;
     private final BootstrapSecretStore secrets;
     private final IndexProgressAwaiter indexProgress;
+    private OfficeSearch officeSearch;
+
+    void setOfficeSearch(OfficeSearch search) { this.officeSearch = java.util.Objects.requireNonNull(search); }
     private final CredentialMutationBarrier credentialMutations = new CredentialMutationBarrier();
     @Override public Map<String,Object> syncSource(CommandContext command, AuthorizedPrincipal principal, Map<String,Object> body) {
         requireGrant(principal, DEFAULT_NAMESPACE, "wiki.source.sync");
@@ -310,6 +315,8 @@ public final class S2ServiceAdapter implements SharedWikiS4Port, wiki.http.appli
             int ttl = ttlSeconds == null ? DEFAULT_TTL_SECONDS : ttlSeconds;
             if (ttl < 1 || ttl > 86_400) throw ApiException.validation("ttlSeconds must be 1..86400");
             String profile = rankingProfile == null ? "lexical-relational/1" : rankingProfile;
+            if (!profile.equals("lexical-relational/1") && !profile.equals(OfficeSearch.PROFILE))
+                throw ApiException.validation("Unsupported snapshot profile");
             Instant expiresAt = Instant.now(clock).plusSeconds(ttl);
             String requestHash = requestHash(Map.of(
                     "consistency", parsed.name(), "rankingProfile", profile, "ttlSeconds", ttl));
@@ -552,12 +559,15 @@ public final class S2ServiceAdapter implements SharedWikiS4Port, wiki.http.appli
                     && !indexProgress.await(store.search(), snapshot.commitSeq())) {
                 throw ApiException.indexBehind();
             }
-            if ((request.mode() != null && !"lexical".equalsIgnoreCase(request.mode()))
-                    || (request.profile() != null && !"lexical-relational/1".equals(request.profile()))
+            boolean hybrid = "hybrid".equalsIgnoreCase(request.mode());
+            String expected = hybrid ? OfficeSearch.PROFILE : "lexical-relational/1";
+            if ((!hybrid && request.mode() != null && !"lexical".equalsIgnoreCase(request.mode()))
+                    || !expected.equals(snapshot.rankingProfile())
+                    || (request.profile() != null && !expected.equals(request.profile()))
                     || request.keywords() != null || request.vaultId() != null || request.pathPrefix() != null
-                    || request.foldDuplicates() != null) {
-                throw ApiException.validation("Office Wiki supports local lexical search only");
-            }
+                    || request.foldDuplicates() != null)
+                throw ApiException.validation("Search mode and snapshot profile must agree");
+            if (hybrid) return hybridSearch(principal, request, snapshot);
             revalidateSearchPrincipal(principal);
             var response = store.search().search(new SearchRepository.SearchQuery(request.query(), snapshot.snapshotId(), request.namespaceSelectors(),
                     normalizedKinds(request.kinds()), normalizedReviewStatuses(request.reviewStatuses()),
@@ -569,6 +579,33 @@ public final class S2ServiceAdapter implements SharedWikiS4Port, wiki.http.appli
             return new SearchResult(snapshot.snapshotId().value(), snapshot.rankingProfile(), hits, response.nextCursor(), response.hasMore(), false,
                     snapshot.indexRevision(), response.indexLag(), Map.of("effectiveMode", "lexical", "state", "LOCAL"));
         });
+    }
+
+    private SearchResult hybridSearch(AuthorizedPrincipal principal, SearchRequest request, Snapshot snapshot) {
+        if (request.pageSize() < 1 || request.pageSize() > 50 || request.query().length() > 1000)
+            throw ApiException.validation("Invalid hybrid query or page size");
+        // Snippets require both grants in every requested namespace.
+        for (String namespace : request.namespaceSelectors()) requireGrant(principal, namespace, "wiki.read");
+        revalidateSearchPrincipal(principal);
+        var query = new SearchRepository.SearchQuery(request.query(), snapshot.snapshotId(), request.namespaceSelectors(),
+                normalizedKinds(request.kinds()), normalizedReviewStatuses(request.reviewStatuses()),
+                Integer.MAX_VALUE, null, snapshot.consistency());
+        var lexical = store.search().search(query);
+        String identity = principalId(principal) + ":" + principal.credentialEpoch() + ":" + principal.policyEpoch();
+        var result = officeSearch.agent(HybridCatalog.View.snapshot(VAULT_ID, query, snapshot.commitSeq()),
+                identity, lexical.hits(), () -> {
+                    revalidateSearchPrincipal(principal);
+                    requireSnapshotForNamespaces(principal, request.snapshotId(), request.namespaceSelectors(), "wiki.search");
+                }, request.pageSize(), request.cursor());
+        var hits = result.entries().stream().map(entry -> {
+            var row = entry.row();
+            return new SearchHit(new KnowledgeItem(new ItemId(row.itemId()), KnowledgeItem.ItemKind.PAGE,
+                    row.canonicalKey(),row.locale(),new NamespaceId(row.namespace())),
+                    new wiki.core.model.RevisionRef(RevisionKind.PAGE,row.revisionId(),row.revision(),row.hash()),
+                    entry.hit().score(),normalizeReasons(entry.hit().reasons()),entry.snippet(),entry.passage());
+        }).toList();
+        return new SearchResult(snapshot.snapshotId().value(), snapshot.rankingProfile(), hits, result.cursor(),
+                result.cursor()!=null, result.degraded(), snapshot.indexRevision(), lexical.indexLag(), result.retrieval());
     }
 
     private void revalidateSearchPrincipal(AuthorizedPrincipal principal) {

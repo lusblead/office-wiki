@@ -35,6 +35,7 @@ public final class ApiException extends RuntimeException {
     public static ApiException headConflict() { return problem("HEAD_CONFLICT", HttpStatus.CONFLICT, false, "The proposal expected Heads no longer match current state"); }
     public static ApiException revisionConflict() { return problem("REVISION_CONFLICT", HttpStatus.CONFLICT, false, "The approved revision plan no longer matches current state"); }
     public static ApiException reviewRequired() { return problem("REVIEW_REQUIRED", HttpStatus.CONFLICT, false, "An independent reviewer is required for this proposal"); }
+    public static ApiException cursorInvalid() { return problem("CURSOR_INVALID", HttpStatus.CONFLICT, false, "Search results expired or changed. Start a new search."); }
     public static ApiException validation(String message) { return problem("VALIDATION_FAILED", HttpStatus.UNPROCESSABLE_ENTITY, false, message); }
 
     private static ApiException problem(String code, HttpStatus status, boolean retryable, String message) {

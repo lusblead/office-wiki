@@ -29,17 +29,17 @@ public final class UiSessions implements AutoCloseable {
     public Session approveBrowser(String request) {
         if (!enabled || request == null || !request.matches("pair-[0-9]{6}")
                 || !OfficeWiki.approve(request.substring(5))) return null;
-        return beginSession(SESSION_LIFETIME);
+        return beginSession(SESSION_LIFETIME, false);
     }
 
     Session beginCliSession() {
-        return enabled ? beginSession(Duration.ofMinutes(5)) : null;
+        return enabled ? beginSession(Duration.ofMinutes(5), true) : null;
     }
 
-    private synchronized Session beginSession(Duration lifetime) {
+    private synchronized Session beginSession(Duration lifetime, boolean cli) {
         prune();
         if (sessions.size() >= 8) return null;
-        Session session = new Session(random(), random(), clock.instant().plus(lifetime));
+        Session session = new Session(random(), random(), clock.instant().plus(lifetime), cli);
         sessions.put(session.id(), session);
         return session;
     }
@@ -62,7 +62,7 @@ public final class UiSessions implements AutoCloseable {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
-    public record Session(String id, String csrfToken, Instant expiresAt) {
+    public record Session(String id, String csrfToken, Instant expiresAt, boolean cli) {
         @Override public String toString() { return "HumanSession[redacted]"; }
     }
 }

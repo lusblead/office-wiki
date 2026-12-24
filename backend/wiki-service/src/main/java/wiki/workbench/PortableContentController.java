@@ -40,13 +40,15 @@ public final class PortableContentController {
     private final HumanPageRepository pages;
     private final PageAttachmentRepository attachments;
     private final HumanImportRepository imports;
+    private final wiki.service.semantic.OfficeSearch search;
     private final Scope scope;
     private final UiSessions sessions;
     private final Clock clock;
     private final Map<String, Pending> pending = new HashMap<>();
 
     public PortableContentController(HumanPageRepository pages, PageAttachmentRepository attachments,
-                                     HumanImportRepository imports, Scope scope, UiSessions sessions, Clock clock) {
+                                     HumanImportRepository imports, Scope scope, UiSessions sessions, Clock clock, wiki.service.semantic.OfficeSearch search) {
+        this.search = search;
         this.pages = pages; this.attachments = attachments; this.imports = imports;
         this.scope = scope; this.sessions = sessions; this.clock = clock;
     }
@@ -164,6 +166,7 @@ public final class PortableContentController {
         if (preview.batch() == null || !preview.view().canCommit() || !input.commandId().equals(preview.batch().commandId())
                 || !input.targetHash().equals(preview.batch().targetHash())) throw problem(409, "确认内容或冲突策略与显示的批次不一致");
         var receipt = imports.commit(scope, preview.batch());
+        search.wake();
         releasePending(session.id(), input.commandId());
         return receipt;
     }

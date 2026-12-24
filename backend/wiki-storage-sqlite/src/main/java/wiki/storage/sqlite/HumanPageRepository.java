@@ -41,12 +41,12 @@ public final class HumanPageRepository {
     private static final String COLUMNS = "i.item_id,i.canonical_key,json_extract(p.payload_json,'$.title') title,"
             + BODY_SQL + " body,r.revision,h.head_etag,r.content_hash,r.created_at,"
             + "r.revision_id,p.payload_json";
-    private static final String FROM = " FROM heads h JOIN knowledge_items i ON i.item_id=h.item_id "
+    static final String FROM = " FROM heads h JOIN knowledge_items i ON i.item_id=h.item_id "
             + "JOIN namespaces n ON n.namespace_id=i.namespace_id JOIN vaults v ON v.vault_id=n.vault_id "
             + "JOIN revision_records r ON r.kind=h.revision_kind AND r.revision_id=h.revision_id AND r.revision=h.revision "
             + "AND r.item_id=i.item_id AND r.namespace_id=i.namespace_id AND r.content_hash=h.content_hash "
             + "JOIN page_revisions p ON p.kind=r.kind AND p.page_id=r.revision_id AND p.revision=r.revision ";
-    private static final String SCOPE = "v.vault_id=? AND n.namespace_id=? AND v.owner_subject=? "
+    static final String SCOPE = "v.vault_id=? AND n.namespace_id=? AND v.owner_subject=? "
             + "AND v.lifecycle='ACTIVE' AND n.lifecycle='ACTIVE' AND h.branch='main' AND r.kind='PAGE' AND " + visible("r");
     private final SqliteWikiStore store;
     private final Clock clock;
@@ -140,11 +140,15 @@ public final class HumanPageRepository {
     public List<PageView> search(Scope scope, String query, int offset, int limit) {
         bounds(offset, limit);
         if (query == null || query.isBlank() || query.length() > 128) throw new IllegalArgumentException("query must contain 1-128 characters");
-        String pattern = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
-        return inRead(scope, c -> pages(c, scope, " AND h.valid_to_commit_seq IS NULL AND "
-                + "(i.canonical_key LIKE ? ESCAPE '\\' OR json_extract(p.payload_json,'$.title') LIKE ? ESCAPE '\\' "
-                + "OR (" + BODY_SQL + ") LIKE ? ESCAPE '\\') "
-                + "ORDER BY h.commit_seq DESC,i.item_id LIMIT ? OFFSET ?", pattern, pattern, pattern, limit, offset));
+        String pattern = pattern(query);
+        return inRead(scope, c -> pages(c, scope, " AND h.valid_to_commit_seq IS NULL AND " + LITERAL
+                + " ORDER BY h.commit_seq DESC,i.item_id LIMIT ? OFFSET ?", pattern, pattern, pattern, limit, offset));
+    }
+
+    static final String LITERAL = "(i.canonical_key LIKE ? ESCAPE '\\' OR json_extract(p.payload_json,'$.title') LIKE ? ESCAPE '\\' "
+                + "OR (" + BODY_SQL + ") LIKE ? ESCAPE '\\')";
+    static String pattern(String query) {
+        return "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
     }
 
     public Optional<SaveReceipt> receipt(Scope scope, String commandId) {

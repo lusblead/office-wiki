@@ -3,7 +3,7 @@
   "info": {
     "title": "Shared Knowledge Wiki API",
     "version": "1.0.0",
-    "description": "Complete future surface for shared-wiki-api/1. S3 implements local authoritative reads, lexical search and relations, Context Packs and ReuseManifests, administrative index rebuild and verified backup, credentials, health, and this contract endpoint. S4+ Proposal, Approval, Write Grant, Commit, and event operations remain NOT_IMPLEMENTED declarations; restore is pre-bind local startup only and has no HTTP route."
+    "description": "Complete future surface for shared-wiki-api/1. S3 implements local authoritative reads, lexical and Office hybrid search, relations, Context Packs and ReuseManifests, administrative index rebuild and verified backup, credentials, health, and this contract endpoint. S4+ Proposal, Approval, Write Grant, Commit, and event operations remain NOT_IMPLEMENTED declarations; restore is pre-bind local startup only and has no HTTP route."
   },
   "servers": [
     {
@@ -203,6 +203,7 @@
       "post": {
         "operationId": "createSnapshots",
         "summary": "CreateSnapshotResponse",
+        "description": "Office clients use STRONG consistency and rankingProfile office-hybrid/1 for hybrid queries. The default remains lexical-relational/1.",
         "x-sharedWikiImplementationStatus": "IMPLEMENTED",
         "x-sharedWikiRequiredScopes": [
           "wiki.read"
@@ -316,6 +317,7 @@
       "post": {
         "operationId": "createSearch",
         "summary": "SearchResponse",
+        "description": "Office extension: mode hybrid requires wiki.search and wiki.read in each requested namespace and an office-hybrid/1 snapshot. Pass the same query, snapshotId and profile with the returned cursor. The optional profile must agree with the snapshot. Hybrid returns published PAGE revisions with matchReasons, snippet and passage (field, startUtf16 inclusive, endUtf16 exclusive). Check degraded and retrieval.effectiveMode and retrieval.degradedReason. Cursor expiry, restart or visibility changes can require a new search. Omitted mode or lexical retains lexical-relational/1 behavior.",
         "x-sharedWikiImplementationStatus": "IMPLEMENTED",
         "x-sharedWikiRequiredScopes": [
           "wiki.search"

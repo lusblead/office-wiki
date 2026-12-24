@@ -1,5 +1,5 @@
 """Local service lifecycle. No browser, clipboard, persistent session or shell command."""
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import ctypes
 from ctypes import wintypes
 from pathlib import Path
@@ -196,6 +196,43 @@ def workbench(root, endpoint):
             except (CliError, ValueError):
                 # A failed logout must not invite a duplicate write. Server expiry remains active.
                 print("临时会话未能主动注销，将在服务端超时失效。", file=sys.stderr)
+
+
+@contextmanager
+def query_session(root):
+    # Serialize startup and authorization, but never hold the lifecycle mutex
+    # while a query waits for inference or a caller waits for the index.
+    with ExitStack() as stack:
+        with lifecycle_lock():
+            api = stack.enter_context(workbench(root, ensure_running(root)))
+        yield api
+
+
+def install_component(root, source):
+    from semantic_install import install, installed, private_scratch
+
+    # A fresh root must be created and restricted by the bundled Java service.
+    if not root.is_dir():
+        ensure_running(root)
+    private(root)
+    try:
+        return installed()
+    except CliError as error:
+        if error.code not in ("MODEL_MISSING", "MODEL_INVALID"):
+            raise
+
+    # Slow network I/O should not block a functioning keyword service.
+    with ExitStack() as files:
+        if source is None:
+            source = files.enter_context(private_scratch(root)) / "offline"
+            install(download_to=source)
+        with lifecycle_lock():
+            previous = stop(root)  # A GUI instance must not be killed.
+            try:
+                return install(source=source)
+            finally:
+                if previous["stopped"]:
+                    ensure_running(root)
 
 
 def restore(root, backup_id):

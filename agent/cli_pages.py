@@ -20,7 +20,11 @@ def register(subparsers):
         return p
 
     command("list", "列出已发布页面", browse, paged=True)
-    command("search", "搜索标题和正文", browse, paged=True).add_argument("query")
+    search = command("search", "搜索标题和正文", browse, paged=True)
+    search.add_argument("query")
+    search.add_argument("--mode", choices=("hybrid", "lexical"), default="hybrid",
+                        help="默认混合检索，语义不可用时回退到关键词；lexical 强制关键词检索")
+    search.add_argument("--cursor", help="使用上一页的 cursor 继续混合检索，保持原问题不变")
     command("read", "读取页面和指定版本的正文", browse, page=True, version=True)
     command("history", "列出最近 200 个已发布版本", browse, page=True)
     command("backlinks", "列出指向此页的页面", browse, page=True, paged=True)
@@ -77,7 +81,11 @@ def browse(args, api):
         if not args.query.strip():
             raise CliError("EMPTY_QUERY", "请输入关键词。")
         route = "/search"
-        params.update(q=args.query, mode="lexical")
+        params.update(q=args.query, mode=args.mode)
+        if args.cursor is not None:
+            if not args.cursor.strip() or args.mode != "hybrid" or args.offset:
+                raise CliError("USAGE", "游标仅用于混合检索翻页，不能同时指定非零 offset。")
+            params["cursor"] = args.cursor
     else:
         suffix = "versions" if op == "history" else op
         route = f"/pages/{args.id}/{suffix}"

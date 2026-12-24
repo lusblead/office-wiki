@@ -36,6 +36,7 @@ import wiki.storage.sqlite.RegistrationRepository;
 import wiki.storage.sqlite.PreBindRestoreManager;
 import wiki.windows.CurrentWindowsUser;
 import wiki.windows.WindowsAcl;
+import wiki.service.semantic.OfficeSearch;
 
 /**
  * The only executable Shared Wiki application. Resource ownership intentionally
@@ -93,6 +94,7 @@ public class SharedWikiServiceApplication {
             if (requestedRestore != null && !requestedRestore.isBlank()) {
                 restore.request(checkedBackup(dataDirectory, requestedRestore));
             }
+            boolean restoredDatabase = Files.exists(dataDirectory.resolve(".restore-journal.properties"));
             restore.recoverAndRebuild(activeDatabase -> {
                 try (SqliteWikiStore restored = SqliteWikiStore.open(activeDatabase)) {
                     // Reject foreign backups before the journal commits the switch. Never mint
@@ -125,7 +127,12 @@ public class SharedWikiServiceApplication {
             outboxWorker.recoverBeforeBind();
             outboxWorker.start();
             tokenSecrets = new CredentialManagerTokenSecretProvider(credentialPrefix);
-            return new ServiceResources(runtime, store, tokenSecrets, adapter, outboxWorker);
+            var resources = new ServiceResources(runtime, store, tokenSecrets, adapter, outboxWorker);
+            var scope = new wiki.storage.sqlite.HumanPageRepository.Scope(
+                    S2ServiceAdapter.VAULT_ID, S2ServiceAdapter.DEFAULT_NAMESPACE, "human:" + subjectSidHash, subjectSidHash);
+            resources.search = new OfficeSearch(store, scope, dataDirectory.getParent(), mapper, serviceClock, restoredDatabase);
+            adapter.setOfficeSearch(resources.search);
+            return resources;
         } catch (RuntimeException failure) {
             closeAfterFailedStart(runtime, store, tokenSecrets, outboxWorker, failure);
             throw failure;
@@ -172,7 +179,7 @@ public class SharedWikiServiceApplication {
         Path backups = data.resolve("backups");
         return new wiki.workbench.WorkbenchController(resources.store.humanPages(), resources.store.pageAttachments(),
                 new wiki.storage.sqlite.HumanPageRepository.Scope(S2ServiceAdapter.VAULT_ID, S2ServiceAdapter.DEFAULT_NAMESPACE,
-                        "human:" + owner, owner), sessions, resources.store.backups(backups), data, backups, clock);
+                        "human:" + owner, owner), sessions, resources.store.backups(backups), data, backups, clock, resources.search);
     }
 
     @Bean
@@ -182,7 +189,7 @@ public class SharedWikiServiceApplication {
     wiki.workbench.PortableContentController portableContentController(ServiceResources resources, UiSessions sessions, Clock clock) {
         String owner = CurrentWindowsUser.currentSidHash();
         return new wiki.workbench.PortableContentController(resources.store.humanPages(), resources.store.pageAttachments(), resources.store.humanImports(),
-                new wiki.storage.sqlite.HumanPageRepository.Scope(S2ServiceAdapter.VAULT_ID, S2ServiceAdapter.DEFAULT_NAMESPACE, "human:" + owner, owner), sessions, clock);
+                new wiki.storage.sqlite.HumanPageRepository.Scope(S2ServiceAdapter.VAULT_ID, S2ServiceAdapter.DEFAULT_NAMESPACE, "human:" + owner, owner), sessions, clock, resources.search);
     }
 
     /** Publishes only after the actual embedded server has selected its random loopback port. */
@@ -367,6 +374,7 @@ public class SharedWikiServiceApplication {
         private final CredentialManagerTokenSecretProvider tokenSecrets;
         private final S2ServiceAdapter adapter;
         private final OutboxIndexWorker outboxWorker;
+        private OfficeSearch search;
         private boolean closed;
 
         ServiceResources(WindowsRuntimeAdapter runtime, SqliteWikiStore store,
@@ -401,6 +409,7 @@ public class SharedWikiServiceApplication {
             closed = true;
             RuntimeException failure = null;
             try { runtime.clearDiscovery(); } catch (RuntimeException error) { failure = error; }
+            try { search.close(); } catch (RuntimeException error) { failure = append(failure, error); }
             try { outboxWorker.close(); } catch (RuntimeException error) { failure = append(failure, error); }
             try { adapter.closeCredentialMutationsAndAwait(); } catch (RuntimeException error) { failure = append(failure, error); }
             try { store.close(); } catch (RuntimeException error) { failure = append(failure, error); }
